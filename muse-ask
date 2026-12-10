@@ -49,6 +49,21 @@ EOF
 
 gh api "repos/$REPO/contents/tasks/inbox/$ID.md" -X PUT \
   -f message="muse task $ID" -f content="$(base64 -i "$TASK_FILE" | tr -d '\n')" >/dev/null
+
+# 更新信箱目錄清單（Muse 那邊靠這個檔案監看，見 README 的速率限制說明）
+INDEX_FILE="/tmp/muse-ask-index-$ID.txt"
+curl -fsSL --max-time 15 "https://raw.githubusercontent.com/$REPO/main/tasks/inbox/_index.txt" > "$INDEX_FILE" 2>/dev/null || : > "$INDEX_FILE"
+grep -qxF "$ID.md" "$INDEX_FILE" || echo "$ID.md" >> "$INDEX_FILE"
+INDEX_SHA="$(gh api "repos/$REPO/contents/tasks/inbox/_index.txt" --jq '.sha' 2>/dev/null || echo "")"
+if [[ -n "$INDEX_SHA" ]]; then
+  gh api "repos/$REPO/contents/tasks/inbox/_index.txt" -X PUT \
+    -f message="muse task $ID (index)" -f sha="$INDEX_SHA" \
+    -f content="$(base64 -i "$INDEX_FILE" | tr -d '\n')" >/dev/null
+else
+  gh api "repos/$REPO/contents/tasks/inbox/_index.txt" -X PUT \
+    -f message="muse task $ID (index)" \
+    -f content="$(base64 -i "$INDEX_FILE" | tr -d '\n')" >/dev/null
+fi
 echo "任務已送出：$ID，Muse 最多 1 分鐘內會看到。等結果中（最多 ${WAIT_SECS} 秒）…"
 
 END=$(( $(date +%s) + WAIT_SECS ))
