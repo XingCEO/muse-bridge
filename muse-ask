@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# muse-ask — 在 Mac 上叫 Claude Code 把任務交給 Muse
+# 用法：
+#   muse-ask "幫我生一張 ECG 美術圖，深色科技風"
+#   muse-ask "幫我寫一個 Python 函式，讀 CSV 算平均" --wait 600
+#   muse-ask --repo XingCEO/muse-bridge "任務內容"
+# 任務會寫進 GitHub repo 的 tasks/inbox/，Muse 那邊每 1 分鐘檢查一次，
+# 做完把結果寫回 tasks/done/，這個指令會等結果回來（預設等 10 分鐘）。
+set -euo pipefail
+
+REPO="${MUSE_BRIDGE_REPO:-XingCEO/muse-bridge}"
+WAIT_SECS=600
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo) REPO="$2"; shift 2 ;;
+    --wait) WAIT_SECS="$2"; shift 2 ;;
+    -h|--help)
+      sed -n '2,8p' "$0"; exit 0 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+
+TASK="${*:-}"
+if [[ -z "$TASK" ]]; then
+  echo "用法: muse-ask \"任務內容\" [--repo 擁有者/倉庫] [--wait 等待秒數]" >&2
+  exit 2
+fi
+
+command -v gh >/dev/null || { echo "需要先裝 GitHub CLI (gh) 並登入：gh auth login" >&2; exit 1; }
+
+ID="$(date +%Y%m%d-%H%M%S)-$$"
+TASK_FILE="/tmp/muse-ask-$ID.md"
+RESULT_FILE="/tmp/muse-ask-result-$ID.md"
+
+cat > "$TASK_FILE" <<EOF
+# Muse 任務 $ID
+- 送出時間：$(date '+%Y-%m-%d %H:%M:%S %Z')
+- 來源：Claude Code（Mac）
+
+## 任務
+$TASK
+
+## 回覆格式
+把結果寫在 tasks/done/$ID.md，開頭先寫一句話摘要，再寫完整內容。
+如果是圖片，把圖檔放進 tasks/done/ 並在 md 裡附上路徑。
+EOF
+
+gh api "repos/$REPO/contents/tasks/inbox/$ID.md" -X PUT \
+  -f message="muse task $ID" -f content="$(base64 -i "$TASK_FILE" | tr -d '\n')" >/dev/null
+echo "任務已送出：$ID，Muse 最多 1 分鐘內會看到。等結果中（最多 ${WAIT_SECS} 秒）…"
+
+END=$(( $(date +%s) + WAIT_SECS ))
+while [[ $(date +%s) -lt $END ]]; do
+  if gh api "repos/$REPO/contents/tasks/done/$ID.md" --jq '.content' 2>/dev/null | base64 -d > "$RESULT_FILE" 2>/dev/null; then
+    echo "--- Muse 的回覆 ---"
+    cat "$RESULT_FILE"
+    exit 0
+  fi
+  sleep 20
+done
+
+echo "等超過 ${WAIT_SECS} 秒還沒回來。任務還在跑的話，結果會在："
+echo "  https://github.com/$REPO/blob/main/tasks/done/$ID.md"
+exit 1
